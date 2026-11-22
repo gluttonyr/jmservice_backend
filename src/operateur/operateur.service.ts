@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 
 type OperateurSeed = {
   nom: string;
+  /** Former names: the operator, its transactions and captured SMS are renamed at start-up. */
+  anciensNoms?: string[];
   notification_name: string;
   formatUssd: string;
   notificationPackageAdmin: string;
@@ -15,9 +17,15 @@ type OperateurSeed = {
   notificationPatternAdmin: string;
 };
 
+// Old name -> current name. An app installed before a renaming may still send the old name (operator list
+// kept in memory, admin capture phone): it is still accepted and recorded under the current name.
+const ANCIENS_NOMS = new Map<string, string>();
+
 const DEFAULT_OPERATEURS: OperateurSeed[] = [
   {
-    nom: 'TMoney',
+    // Yas renamed its Mobile Money service (formerly TMoney).
+    nom: 'Mixx by Yas',
+    anciensNoms: ['TMoney'],
     notification_name: 'JM SERVICES',
     formatUssd: '*145*5*{montant}*1000336#',
     notificationPackageAdmin: '',
@@ -35,6 +43,10 @@ const DEFAULT_OPERATEURS: OperateurSeed[] = [
   },
 ];
 
+for (const seed of DEFAULT_OPERATEURS) {
+  for (const ancien of seed.anciensNoms ?? []) ANCIENS_NOMS.set(ancien.toLowerCase(), seed.nom);
+}
+
 @Injectable()
 export class OperateurService implements OnModuleInit {
   constructor(
@@ -47,8 +59,9 @@ export class OperateurService implements OnModuleInit {
   }
 
   private async seedDefaultOperateurs() {
-    const defaultImages: Record<string, string> = { TMoney: 'tmoney.webp', Flooz: 'flooz.webp' };
-    for (const seed of DEFAULT_OPERATEURS) {
+    const defaultImages: Record<string, string> = { 'Mixx by Yas': 'tmoney.webp', Flooz: 'flooz.webp' };
+    for (const { anciensNoms = [], ...seed } of DEFAULT_OPERATEURS) {
+      await this.renameFromFormerNames(seed.nom, anciensNoms);
       const existing = await this.operateurRepository.findByNom(seed.nom);
       if (!existing) {
         await this.operateurRepository.save({
@@ -67,6 +80,24 @@ export class OperateurService implements OnModuleInit {
         notificationTitleAdmin: seed.notificationTitleAdmin || existing.notificationTitleAdmin || '',
       });
       await this.operateurRepository.save(existing);
+    }
+  }
+
+  /**
+   * Renamed operator: its row keeps its id, image and activation; the transactions and captured SMS
+   * recorded under the former name follow, so pending deposits still match their payment SMS.
+   */
+  private async renameFromFormerNames(nom: string, anciensNoms: string[]) {
+    for (const ancien of anciensNoms) {
+      const former = await this.operateurRepository.findByNom(ancien);
+      if (former && !(await this.operateurRepository.findByNom(nom))) {
+        former.nom = nom;
+        await this.operateurRepository.save(former);
+      }
+      await this.operateurRepository.manager.transaction(async (manager) => {
+        await manager.query('UPDATE transactions SET operateur = $1 WHERE LOWER(operateur) = LOWER($2)', [nom, ancien]);
+        await manager.query('UPDATE sms_captures SET operateur = $1 WHERE LOWER(operateur) = LOWER($2)', [nom, ancien]);
+      });
     }
   }
 
@@ -90,7 +121,7 @@ export class OperateurService implements OnModuleInit {
   }
 
   findByNom(nom: string) {
-    return this.operateurRepository.findByNom(nom);
+    return this.operateurRepository.findByNom(ANCIENS_NOMS.get(nom?.trim().toLowerCase()) ?? nom);
   }
 
   findById(id: string) {
