@@ -5,6 +5,15 @@ import { CreateOperateurDto } from './dto/create-operateur.dto';
 import { UpdateOperateurDto } from './dto/update-operateur.dto';
 import { OperateurMapper } from './mappers/operateur.mapper';
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+// Operator logos shipped with the backend (assets/operateurs), copied into the uploads at start-up when
+// missing. Image of a default operator still showing a former logo -> replaced by the current one.
+const DEFAULT_IMAGES: Record<string, { image: string; anciennesImages?: string[] }> = {
+  'Mixx by Yas': { image: 'mixx-by-yas.webp', anciennesImages: ['tmoney.webp'] },
+  Flooz: { image: 'flooz.webp' },
+};
 
 type OperateurSeed = {
   nom: string;
@@ -59,27 +68,48 @@ export class OperateurService implements OnModuleInit {
   }
 
   private async seedDefaultOperateurs() {
-    const defaultImages: Record<string, string> = { 'Mixx by Yas': 'tmoney.webp', Flooz: 'flooz.webp' };
+    this.installShippedImages();
     for (const { anciensNoms = [], ...seed } of DEFAULT_OPERATEURS) {
       await this.renameFromFormerNames(seed.nom, anciensNoms);
       const existing = await this.operateurRepository.findByNom(seed.nom);
+      const defaults = DEFAULT_IMAGES[seed.nom];
       if (!existing) {
         await this.operateurRepository.save({
           trackingId: randomUUID(),
           ...seed,
-          imageUrl: defaultImages[seed.nom],
+          imageUrl: defaults?.image,
           active: true,
         });
         continue;
       }
 
-      // Synchronise les modèles techniques sans écraser l'image ni l'activation admin.
+      // Synchronise les modèles techniques sans écraser l'image ni l'activation admin
+      // (sauf un ancien logo par défaut, remplacé par le logo actuel).
+      const oldDefaultImage = !existing.imageUrl || (defaults?.anciennesImages ?? []).includes(existing.imageUrl);
       Object.assign(existing, {
         ...seed,
+        ...(defaults && oldDefaultImage ? { imageUrl: defaults.image } : {}),
         notificationPackageAdmin: seed.notificationPackageAdmin || existing.notificationPackageAdmin || '',
         notificationTitleAdmin: seed.notificationTitleAdmin || existing.notificationTitleAdmin || '',
       });
       await this.operateurRepository.save(existing);
+    }
+  }
+
+  /** Copies the logos of assets/operateurs into UPLOAD_ROOT/operateurs (never overwrites a file). */
+  private installShippedImages() {
+    const root = process.env.UPLOAD_ROOT;
+    const source = path.resolve(process.cwd(), 'assets', 'operateurs');
+    if (!root || !fs.existsSync(source)) return;
+    try {
+      const target = path.join(root, 'operateurs');
+      fs.mkdirSync(target, { recursive: true });
+      for (const file of fs.readdirSync(source)) {
+        const destination = path.join(target, file);
+        if (!fs.existsSync(destination)) fs.copyFileSync(path.join(source, file), destination);
+      }
+    } catch {
+      // Uploads folder not writable: the operators keep showing without their logo.
     }
   }
 
