@@ -45,6 +45,8 @@ import { SmsCaptureDeviceToken } from './sms-capture/entities/sms-capture-device
 import { SmsCaptureModule } from './sms-capture/sms-capture.module';
 import { Bookmaker } from './bookmaker/entities/bookmaker.entity';
 import { BookmakerModule } from './bookmaker/bookmaker.module';
+import { CouponModule } from './coupon/coupon.module';
+import { Coupon } from './coupon/coupon.entity';
 
 @Module({
   imports: [
@@ -82,6 +84,7 @@ import { BookmakerModule } from './bookmaker/bookmaker.module';
       SmsCapture,
       SmsCaptureDeviceToken,
       Bookmaker,
+      Coupon,
     ],
 
     synchronize: config.get('NODE_ENV') !== 'production',
@@ -111,6 +114,7 @@ import { BookmakerModule } from './bookmaker/bookmaker.module';
     ServculModule,
     SmsCaptureModule,
     BookmakerModule,
+    CouponModule,
   ],
   controllers: [AppController],
   providers: [AppService],
