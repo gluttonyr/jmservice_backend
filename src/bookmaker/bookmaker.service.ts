@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { randomUUID } from 'node:crypto';
@@ -12,18 +13,22 @@ import { BookmakerResponseDto, CreateBookmakerDto, UpdateBookmakerDto } from './
 
 type BookmakerSeed = { code: string; nom: string; integration: BookmakerIntegration | null; ordre: number };
 
-const DEFAULT_BOOKMAKERS: BookmakerSeed[] = [
+// 1WIN goes through its cash desk API only once the agent key is set (ONEWIN_API_KEY): "bientôt" until then.
+const defaultBookmakers = (oneWinConfigured: boolean): BookmakerSeed[] => [
   { code: DEFAULT_BOOKMAKER_CODE, nom: '1XBET', integration: BookmakerIntegration.SERVCUL, ordre: 1 },
-  { code: '1WIN', nom: '1WIN', integration: null, ordre: 2 },
+  { code: '1WIN', nom: '1WIN', integration: oneWinConfigured ? BookmakerIntegration.ONEWIN : null, ordre: 2 },
   { code: 'MELBET', nom: 'MELBET', integration: null, ordre: 3 },
 ];
 
 @Injectable()
 export class BookmakerService implements OnModuleInit {
-  constructor(@InjectRepository(Bookmaker) private readonly repository: Repository<Bookmaker>) {}
+  constructor(
+    @InjectRepository(Bookmaker) private readonly repository: Repository<Bookmaker>,
+    private readonly config: ConfigService,
+  ) {}
 
   async onModuleInit() {
-    for (const seed of DEFAULT_BOOKMAKERS) {
+    for (const seed of defaultBookmakers(!!this.config.get<string>('ONEWIN_API_KEY')?.trim())) {
       const existing = await this.repository.findOne({ where: { code: seed.code } });
       if (!existing) {
         await this.repository.save(this.repository.create({ trackingId: randomUUID(), ...seed, active: true }));

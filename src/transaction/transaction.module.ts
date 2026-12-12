@@ -12,6 +12,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { UtilisateurModule } from '../utilisateur/utilisateur.module';
 import { OperateurModule } from '../operateur/operateur.module';
 import { ServculModule } from '../servcul/servcul.module';
+import { OneWinModule } from '../onewin/onewin.module';
 import { AppNotificationModule } from '../app-notification/app-notification.module';
 import { AdminCaptureDevice } from './entities/admin-capture-device.entity';
 import { AdminCaptureState } from './entities/admin-capture-state.entity';
@@ -29,6 +30,7 @@ import { BookmakerModule } from '../bookmaker/bookmaker.module';
     UtilisateurModule,
     OperateurModule,
     ServculModule,
+    OneWinModule,
     AppNotificationModule,
     ParametreModule,
     BookmakerModule,

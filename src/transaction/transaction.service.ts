@@ -24,6 +24,7 @@ import { UtilisateurService } from '../utilisateur/utilisateur.service';
 import { OperateurService } from '../operateur/operateur.service';
 import { Operateur } from '../operateur/entities/operateur.entity';
 import { ServculService } from '../servcul/servcul.service';
+import { OneWinService } from '../onewin/onewin.service';
 import { UserRole } from '../utilisateur/enums/user-role.enum';
 import { MessageGateway } from '../message/message.gatway';
 import { AppNotificationService } from '../app-notification/app-notification.service';
@@ -70,6 +71,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     private readonly appNotificationService: AppNotificationService,
     private readonly captureAvailability: AdminCaptureAvailabilityService,
     private readonly bookmakerService: BookmakerService,
+    private readonly oneWinService: OneWinService,
   ) {}
 
   onModuleInit() {
@@ -108,20 +110,27 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('Choisissez un opérateur pour le retrait');
     }
     const bookmaker = await this.bookmakerService.resolveForTransaction(payload.bookmaker);
-    if (bookmaker.integration !== BookmakerIntegration.SERVCUL) {
-      // Every available bookmaker goes through Servcul today; a new integration must be wired here first.
+    // Each integration is wired in executeBookmakerTransaction; any other one is refused here.
+    if (bookmaker.integration !== BookmakerIntegration.SERVCUL && bookmaker.integration !== BookmakerIntegration.ONEWIN) {
       throw new BadRequestException(`${bookmaker.nom} n’est pas encore disponible. Choisissez un autre bookmaker.`);
     }
+    const bookmakerName = this.bookmakerName({ bookmaker: bookmaker.code });
     const accountId = payload.compteDestinataire?.trim();
     if (!accountId || !/^\d+$/.test(accountId)) {
-      throw new BadRequestException('Un ID 1XBET numérique est requis');
+      throw new BadRequestException(`Un ID ${bookmakerName} numérique est requis`);
     }
     const playerId = Number(accountId);
     if (!Number.isSafeInteger(playerId)) {
-      throw new BadRequestException('L’ID 1XBET est invalide');
+      throw new BadRequestException(`L’ID ${bookmakerName} est invalide`);
     }
-    const player = await this.servculService.findPlayer(playerId);
-    if (!player) throw new BadRequestException('ID 1XBET introuvable');
+    if (bookmaker.integration === BookmakerIntegration.SERVCUL) {
+      const player = await this.servculService.findPlayer(playerId);
+      if (!player) throw new BadRequestException('ID 1XBET introuvable');
+    } else if (payload.type === TransactionType.RETRAIT) {
+      // 1WIN has no player lookup; its withdrawal code is a number.
+      const code = payload.codeRetrait?.trim() ?? '';
+      if (!/^\d{1,15}$/.test(code)) throw new BadRequestException('Le code de retrait 1WIN ne contient que des chiffres');
+    }
     const transactionDiscussion = await this.discussionService.getDepotRetraitDiscussion(userId);
 
     const operateur = payload.operateur
@@ -191,7 +200,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     if (!transaction) throw new BadRequestException('Ce retrait n’attend pas une validation de paiement administrateur');
     await this.postSystemMessage(
       transaction,
-      `✅ Votre compte 1XBET a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Le retrait a été envoyé au numéro indiqué.`,
+      `✅ Votre compte ${this.bookmakerName(transaction)} a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Le retrait a été envoyé au numéro indiqué.`,
     );
     await this.notifyStatusChange(transaction);
     return transaction;
@@ -255,7 +264,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     }));
     const amount = `${transaction.montant.toLocaleString('fr-FR')} FCFA`;
     const message = dto.decision === TransactionStatus.VALIDEE
-      ? `✅ Après vérification, nous avons confirmé votre paiement de ${amount} et crédité votre compte 1XBET.`
+      ? `✅ Après vérification, nous avons confirmé votre paiement de ${amount} et crédité votre compte ${this.bookmakerName(transaction)}.`
       : `❌ Nous n’avons pas pu confirmer votre dépôt de ${amount}.\nMotif : ${transaction.motifRejet ?? '—'}`;
     await this.postSystemMessage(transaction, message);
     await this.notifyStatusChange(transaction);
@@ -578,13 +587,13 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
 
     await this.postSystemMessage(
       saved,
-      '✅ Paiement reçu. Nous créditons votre compte 1XBET.',
+      `✅ Paiement reçu. Nous créditons votre compte ${this.bookmakerName(saved)}.`,
     );
     await this.notifyStatusChange(saved);
     try {
       const completed = await this.repository.completeAutomaticTransaction(
         trackingId,
-        (transaction) => this.executeServculTransaction(transaction),
+        (transaction) => this.executeBookmakerTransaction(transaction),
         opts.validationMethod ?? ValidationMethod.AUTO_NOTIFICATION,
         [TransactionStatus.EN_VERIFICATION],
       );
@@ -600,7 +609,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
       }
       await this.postSystemMessage(
         completed,
-        `✅ Dépôt validé. Votre compte 1XBET a été crédité${completed.montant > 0 ? ` de ${completed.montant} FCFA` : ''}.`,
+        `✅ Dépôt validé. Votre compte ${this.bookmakerName(completed)} a été crédité${completed.montant > 0 ? ` de ${completed.montant} FCFA` : ''}.`,
       );
       await this.notifyStatusChange(completed);
       return { transaction: completed, credited: true };
@@ -614,7 +623,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
         }),
         error instanceof Error ? error.stack : undefined,
       );
-      const creditError = 'Votre paiement a été reçu, mais nous n’avons pas encore pu créditer votre compte 1XBET. Nous vérifions la transaction. Ne recommencez pas le dépôt.';
+      const creditError = `Votre paiement a été reçu, mais nous n’avons pas encore pu créditer votre compte ${this.bookmakerName(saved)}. Nous vérifions la transaction. Ne recommencez pas le dépôt.`;
       const current = await this.repository.setAutomaticTransactionError(
         trackingId,
         TransactionStatus.EN_VERIFICATION,
@@ -624,7 +633,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
       if (current?.statut === TransactionStatus.EN_ATTENTE_PREUVE) {
         await this.postSystemMessage(
           current,
-          '⚠️ Votre paiement a été reçu, mais le crédit de votre compte 1XBET n’a pas encore abouti. Nous vérifions la transaction. Ne recommencez pas le dépôt.',
+          `⚠️ Votre paiement a été reçu, mais le crédit de votre compte ${this.bookmakerName(saved)} n’a pas encore abouti. Nous vérifions la transaction. Ne recommencez pas le dépôt.`,
         );
         await this.notifyStatusChange(current);
       }
@@ -752,6 +761,34 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Bookmaker shown in messages: its code, which is also its name (1XBET, 1WIN). */
+  private bookmakerName(transaction: { bookmaker?: string | null }): string {
+    return (transaction.bookmaker || DEFAULT_BOOKMAKER_CODE).toUpperCase();
+  }
+
+  /** Credits (deposit) or debits (withdrawal) the player's account through the bookmaker's own cash desk. */
+  private async executeBookmakerTransaction(transaction: Transaction): Promise<void> {
+    if (this.bookmakerName(transaction) === '1WIN') return this.executeOneWinTransaction(transaction);
+    return this.executeServculTransaction(transaction);
+  }
+
+  private async executeOneWinTransaction(transaction: Transaction): Promise<void> {
+    const accountId = transaction.compteDestinataire?.trim();
+    const playerId = accountId && /^\d+$/.test(accountId) ? Number(accountId) : NaN;
+    if (!Number.isSafeInteger(playerId)) throw new BadRequestException('ID 1WIN manquant ou invalide');
+
+    if (transaction.type === TransactionType.DEPOT) {
+      // The transaction id as idempotency key: a retry of the same deposit is never credited twice.
+      await this.oneWinService.deposit(playerId, transaction.montant, transaction.trackingId);
+      return;
+    }
+    const code = transaction.codeRetrait?.trim() ?? '';
+    if (!/^\d{1,15}$/.test(code)) throw new BadRequestException('Code de retrait manquant ou invalide');
+    const payout = await this.oneWinService.withdrawal(playerId, Number(code));
+    const amount = Math.abs(Number(payout.amount));
+    if (Number.isFinite(amount) && amount > 0) transaction.montant = Math.round(amount);
+  }
+
   private async executeServculTransaction(transaction: Transaction): Promise<void> {
     // Servcul is the 1XBET cash desk: never credit or debit another bookmaker's account ID there.
     if ((transaction.bookmaker ?? DEFAULT_BOOKMAKER_CODE).toUpperCase() !== DEFAULT_BOOKMAKER_CODE) {
@@ -788,12 +825,12 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     try {
       const completed = await this.repository.markWithdrawalDebited(
         transaction.trackingId,
-        (lockedTransaction) => this.executeServculTransaction(lockedTransaction),
+        (lockedTransaction) => this.executeBookmakerTransaction(lockedTransaction),
       );
       if (!completed) throw new ConflictException('Le retrait a changé d’état pendant son traitement');
       await this.postSystemMessage(
         completed,
-        `✅ Demande de retrait validée. Votre compte 1XBET a été débité${completed.montant > 0 ? ` de ${completed.montant} FCFA` : ''}. Patientez pendant la préparation de l’envoi au numéro indiqué.`,
+        `✅ Demande de retrait validée. Votre compte ${this.bookmakerName(completed)} a été débité${completed.montant > 0 ? ` de ${completed.montant} FCFA` : ''}. Patientez pendant la préparation de l’envoi au numéro indiqué.`,
       );
       await this.notifyStatusChange(completed);
       return completed;
@@ -805,14 +842,16 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
       if (this.isDefinitiveInvalidWithdrawalCode(error)) {
         const removed = await this.repository.removeRejectedWithdrawal(transaction.trackingId);
         if (removed) {
-          throw new BadRequestException('Code de retrait invalide ou expiré. Vérifiez le code dans votre compte 1XBET puis réessayez.');
+          throw new BadRequestException(this.bookmakerName(transaction) === '1WIN'
+            ? 'Code de retrait ou ID 1WIN invalide. Vérifiez-les dans votre compte 1WIN puis réessayez.'
+            : `Code de retrait invalide ou expiré. Vérifiez le code dans votre compte ${this.bookmakerName(transaction)} puis réessayez.`);
         }
         this.logger.warn(JSON.stringify({
           event: 'transaction.servcul.invalid-payout-code.cleanup-failed',
           transactionId: transaction.trackingId,
         }));
       }
-      const message = this.getPayoutFailureMessage(error);
+      const message = this.getPayoutFailureMessage(error, this.bookmakerName(transaction));
       const current = await this.repository.setAutomaticTransactionError(
         transaction.trackingId,
         TransactionStatus.EN_VERIFICATION,
@@ -837,6 +876,10 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     const payload = getResponse.call(error);
     if (!payload || typeof payload !== 'object') return false;
 
+    // 1WIN: HTTP 400 (CASH01, wrong code or player ID) means nothing was debited.
+    if ((payload as Record<string, unknown>).provider === 'ONEWIN') {
+      return (payload as Record<string, unknown>).upstreamStatus === 400;
+    }
     const upstream = (payload as Record<string, unknown>).upstreamResponse;
     const collectStrings = (value: unknown): string[] => {
       if (typeof value === 'string') return [value];
@@ -850,12 +893,16 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     return identifiesCode && explicitlyInvalid;
   }
 
-  private getPayoutFailureMessage(error: unknown): string {
+  private getPayoutFailureMessage(error: unknown, bookmakerName = DEFAULT_BOOKMAKER_CODE): string {
     const getResponse = (error as { getResponse?: () => unknown } | null)?.getResponse;
     if (typeof getResponse === 'function') {
       const payload = getResponse.call(error);
       if (payload && typeof payload === 'object') {
         const upstream = (payload as Record<string, unknown>).upstreamResponse;
+        // 1WIN only answers "Bad Request" / "Forbidden": never shown to the client.
+        if ((payload as Record<string, unknown>).provider === 'ONEWIN') {
+          return 'Le code de retrait n’a pas pu être confirmé pour le moment. Ne le renvoyez pas. Nous vérifions votre demande.';
+        }
         const findMessage = (value: unknown): string | null => {
           if (Array.isArray(value)) {
             for (const item of value) {
@@ -884,7 +931,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
           /code|код/.test(reason)
           && /invalid|incorrect|wrong|expired|невер|неправ|ист[её]к/.test(reason)
         );
-        if (invalidCode) return 'Code de retrait invalide ou expiré. Vérifiez le code dans votre compte 1XBET puis réessayez.';
+        if (invalidCode) return `Code de retrait invalide ou expiré. Vérifiez le code dans votre compte ${bookmakerName} puis réessayez.`;
       }
     }
     return 'Le code de retrait n’a pas pu être confirmé pour le moment. Ne le renvoyez pas. Nous vérifions votre demande.';
@@ -892,25 +939,25 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
 
   private transactionStatusMessage(transaction: Transaction): string {
     if (transaction.statut === TransactionStatus.EN_VERIFICATION && transaction.type === TransactionType.DEPOT && transaction.referencePaiement) {
-      return 'Votre paiement a été reçu et nous créditons votre compte 1XBET.';
+      return `Votre paiement a été reçu et nous créditons votre compte ${this.bookmakerName(transaction)}.`;
     }
     const label = transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait';
     switch (transaction.statut) {
       case TransactionStatus.EN_ATTENTE_AUTO: return 'Nous vérifions votre paiement.';
       case TransactionStatus.EN_VERIFICATION: return transaction.type === TransactionType.RETRAIT
-        ? 'Nous vérifions votre code de retrait et votre compte 1XBET.'
+        ? `Nous vérifions votre code de retrait et votre compte ${this.bookmakerName(transaction)}.`
         : 'Nous vérifions votre transaction.';
       case TransactionStatus.EN_ATTENTE_PREUVE: return transaction.type === TransactionType.RETRAIT
         ? 'Le code de retrait n’a pas pu être confirmé pour le moment. Nous vérifions votre demande. Ne renvoyez pas ce code.'
         : 'Nous n’avons pas encore pu confirmer votre paiement. Nous vérifions votre demande avant que vous ne recommenciez.';
       case TransactionStatus.EN_ATTENTE_ADMIN:
         return transaction.type === TransactionType.RETRAIT
-          ? `Demande de retrait validée. Votre compte 1XBET a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Patientez pendant la préparation de l’envoi au numéro indiqué.`
+          ? `Demande de retrait validée. Votre compte ${this.bookmakerName(transaction)} a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Patientez pendant la préparation de l’envoi au numéro indiqué.`
           : 'Votre dépôt attend encore son traitement. Nous vous informerons dès sa mise à jour.';
       case TransactionStatus.EN_RECLAMATION: return `Nous vérifions votre réclamation concernant le ${label.toLowerCase()}.`;
       case TransactionStatus.VALIDEE: return transaction.type === TransactionType.DEPOT
-        ? `Dépôt validé. Votre compte 1XBET a été crédité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}.`
-        : `Votre compte 1XBET a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Le retrait a été envoyé au numéro indiqué.`;
+        ? `Dépôt validé. Votre compte ${this.bookmakerName(transaction)} a été crédité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}.`
+        : `Votre compte ${this.bookmakerName(transaction)} a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Le retrait a été envoyé au numéro indiqué.`;
       case TransactionStatus.REJETEE: return `Nous avons refusé votre ${label.toLowerCase()}.${transaction.motifRejet ? ` ${transaction.motifRejet}` : ''}`;
       case TransactionStatus.ANNULEE: return `${label} annulé.`;
     }
@@ -1056,15 +1103,15 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     }
     if (transaction.type === TransactionType.DEPOT && transaction.statut === TransactionStatus.VALIDEE) {
       const result = transaction.methodeValidation === ValidationMethod.ADMIN_MANUEL
-        ? 'Après vérification, nous avons accepté votre réclamation et crédité votre compte 1XBET.'
-        : 'Votre dépôt a été crédité avec succès sur votre compte 1XBET.';
+        ? `Après vérification, nous avons accepté votre réclamation et crédité votre compte ${this.bookmakerName(transaction)}.`
+        : `Votre dépôt a été crédité avec succès sur votre compte ${this.bookmakerName(transaction)}.`;
       return result;
     }
     if (transaction.statut === TransactionStatus.REJETEE) {
       return `Nous avons refusé votre ${transaction.type === TransactionType.DEPOT ? 'dépôt' : 'retrait'}.${transaction.motifRejet ? ` ${transaction.motifRejet}` : ''}`;
     }
     if (transaction.type === TransactionType.RETRAIT && transaction.statut === TransactionStatus.VALIDEE) {
-      return `Votre compte 1XBET a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Le retrait a été envoyé au numéro indiqué.`;
+      return `Votre compte ${this.bookmakerName(transaction)} a été débité${transaction.montant > 0 ? ` de ${transaction.montant} FCFA` : ''}. Le retrait a été envoyé au numéro indiqué.`;
     }
     if (transaction.statut === TransactionStatus.EN_ATTENTE_AUTO && transaction.type === TransactionType.DEPOT) {
       return 'Nous vérifions votre paiement.';
@@ -1084,7 +1131,7 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
       ...(transaction.montant > 0 ? [`Montant : ${transaction.montant} FCFA`] : []),
       `Numéro : ${transaction.numeroTelephone || '—'}`,
       ...(transaction.type === TransactionType.RETRAIT && transaction.compteDestinataire
-        ? [`Compte 1XBET : ${transaction.compteDestinataire}`]
+        ? [`Compte ${this.bookmakerName(transaction)} : ${transaction.compteDestinataire}`]
         : []),
       ...(transaction.codeRetrait ? [`Code de retrait : ${transaction.codeRetrait}`] : []),
       ...(transaction.referencePaiement ? [`Référence : ${transaction.referencePaiement}`] : []),

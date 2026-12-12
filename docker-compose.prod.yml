@@ -52,6 +52,9 @@ services:
       SERVCUL_LOGIN: ${SERVCUL_LOGIN:-}
       SERVCUL_CASHDESK_ID: ${SERVCUL_CASHDESK_ID:-}
       SERVCUL_API_TIMEOUT_MS: ${SERVCUL_API_TIMEOUT_MS:-}
+      ONEWIN_API_KEY: ${ONEWIN_API_KEY:-}
+      ONEWIN_API_BASE_URL: ${ONEWIN_API_BASE_URL:-}
+      ONEWIN_API_TIMEOUT_MS: ${ONEWIN_API_TIMEOUT_MS:-}
     # Dokploy's proxy reaches the container on port 3000 (set the domain on this service, port 3000).
     expose:
       - "3000"

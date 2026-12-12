@@ -13,6 +13,8 @@ import { BookmakerIntegration } from '../bookmaker/entities/bookmaker.entity';
 import { TransactionRepository } from './transaction.repository';
 import { TransactionService } from './transaction.service';
 import { ServculService } from '../servcul/servcul.service';
+import { OneWinService } from '../onewin/onewin.service';
+import { BadGatewayException } from '@nestjs/common';
 import { AppNotificationService } from '../app-notification/app-notification.service';
 import { AdminCaptureAvailabilityService } from './admin-capture-availability.service';
 
@@ -41,6 +43,7 @@ describe('TransactionService automatic deposit verification', () => {
   let servculService: { findPlayer: jest.Mock; addPlayerDeposit: jest.Mock };
   let userService: { findUserById: jest.Mock; getAdminPushTokens: jest.Mock };
   let bookmakerService: { resolveForTransaction: jest.Mock };
+  let oneWinService: { deposit: jest.Mock; withdrawal: jest.Mock };
 
   const operator = {
     nom: 'TMoney',
@@ -119,6 +122,10 @@ describe('TransactionService automatic deposit verification', () => {
         return { code: '1XBET', nom: '1XBET', integration: BookmakerIntegration.SERVCUL, active: true };
       }),
     };
+    oneWinService = {
+      deposit: jest.fn().mockResolvedValue({ id: 1, cashId: 799, amount: 1000, userId: 393345134 }),
+      withdrawal: jest.fn().mockResolvedValue({ id: 2, cashId: 799, amount: 2500, userId: 393345134 }),
+    };
     userService = {
       getAdminPushTokens: jest.fn().mockResolvedValue([]),
       findUserById: jest.fn().mockResolvedValue({ id: 99, role: 'ADMIN', active: true }),
@@ -140,6 +147,7 @@ describe('TransactionService automatic deposit verification', () => {
         { provide: ServculService, useValue: servculService },
         { provide: AppNotificationService, useValue: { createForUser: jest.fn().mockResolvedValue(undefined) } },
         { provide: BookmakerService, useValue: bookmakerService },
+        { provide: OneWinService, useValue: oneWinService },
         { provide: AdminCaptureAvailabilityService, useValue: {
           getStatus: jest.fn().mockResolvedValue({ available: true, deviceAvailable: true, manualOverride: false }),
           getPausedExpirationMs: jest.fn().mockResolvedValue(0),
@@ -561,6 +569,84 @@ describe('TransactionService automatic deposit verification', () => {
 
     expect(repository.markDepositAsVerified).toHaveBeenCalledWith('deposit-flagged', '123456', expect.any(String));
     expect(repository.requireCaptureReconciliation).not.toHaveBeenCalled();
+  });
+
+  describe('1WIN cash desk', () => {
+    const oneWin = { code: '1WIN', nom: '1WIN', integration: BookmakerIntegration.ONEWIN, active: true };
+    const repo = () => repository as unknown as Record<string, jest.Mock>;
+
+    beforeEach(() => {
+      bookmakerService.resolveForTransaction.mockResolvedValue(oneWin);
+    });
+
+    it('creates a 1WIN deposit without any player lookup', async () => {
+      repository.findByTrackingId.mockResolvedValue(null);
+      await service.create({
+        type: TransactionType.DEPOT, montant: 1000, operateur: 'TMoney',
+        numeroTelephone: '+22890000000', compteDestinataire: '393345134', bookmaker: '1WIN',
+      }, 7);
+      expect(servculService.findPlayer).not.toHaveBeenCalled();
+      expect(repository.createDepositIfNoOpen).toHaveBeenCalledWith(
+        7, expect.objectContaining({ bookmaker: '1WIN', compteDestinataire: '393345134' }), expect.any(Date), 0,
+      );
+    });
+
+    it('credits a captured 1WIN deposit through 1WIN with the transaction id as idempotency key', async () => {
+      const deposit = Object.assign(pendingDeposit(), { bookmaker: '1WIN', compteDestinataire: '393345134' });
+      repository.markDepositAsVerified.mockResolvedValue(Object.assign(new Transaction(), deposit, { statut: TransactionStatus.EN_VERIFICATION }));
+      repository.completeAutomaticTransaction.mockImplementation(async (_id: string, before: (t: Transaction) => Promise<void>) => {
+        await before(deposit);
+        return Object.assign(new Transaction(), deposit, { statut: TransactionStatus.VALIDEE });
+      });
+      const result = await (service as any).markCapturedDeposit('deposit-1', 'REF1', 'sms');
+      expect(result.credited).toBe(true);
+      expect(oneWinService.deposit).toHaveBeenCalledWith(393345134, 1000, 'deposit-1');
+      expect(servculService.addPlayerDeposit).not.toHaveBeenCalled();
+    });
+
+    it('pays out a 1WIN withdrawal with the numeric code and keeps the amount 1WIN returns', async () => {
+      let debited: Transaction | null = null;
+      repo().createWithdrawalIfCodeUnused = jest.fn(async (_u, data) => Object.assign(new Transaction(), data, { trackingId: 'w-1' }));
+      repo().markWithdrawalDebited = jest.fn(async (_id: string, debit: (t: Transaction) => Promise<void>) => {
+        const t = Object.assign(new Transaction(), { trackingId: 'w-1', type: TransactionType.RETRAIT, bookmaker: '1WIN',
+          compteDestinataire: '393345134', codeRetrait: '123456', montant: 0, user: { id: 7 }, discussionTrackingId: 'discussion-1' });
+        await debit(t);
+        debited = Object.assign(t, { statut: TransactionStatus.EN_ATTENTE_ADMIN });
+        return debited;
+      });
+      const done = await service.create({
+        type: TransactionType.RETRAIT, operateur: 'TMoney', numeroTelephone: '+22890000000',
+        compteDestinataire: '393345134', codeRetrait: '123456', bookmaker: '1WIN',
+      }, 7);
+      expect(oneWinService.withdrawal).toHaveBeenCalledWith(393345134, 123456);
+      expect(done.montant).toBe(2500);
+    });
+
+    it('refuses a 1WIN withdrawal code that is not only digits, before calling 1WIN', async () => {
+      await expect(service.create({
+        type: TransactionType.RETRAIT, operateur: 'TMoney', numeroTelephone: '+22890000000',
+        compteDestinataire: '393345134', codeRetrait: 'AB12', bookmaker: '1WIN',
+      }, 7)).rejects.toThrow('ne contient que des chiffres');
+      expect(oneWinService.withdrawal).not.toHaveBeenCalled();
+    });
+
+    it('removes the withdrawal and asks to check the code when 1WIN answers 400', async () => {
+      oneWinService.withdrawal.mockRejectedValue(new BadGatewayException({
+        message: 'refus', upstreamStatus: 400, upstreamResponse: { errorCode: 'CASH01' }, provider: 'ONEWIN',
+      }));
+      repo().createWithdrawalIfCodeUnused = jest.fn(async (_u, data) => Object.assign(new Transaction(), data, { trackingId: 'w-2' }));
+      repo().markWithdrawalDebited = jest.fn(async (_id: string, debit: (t: Transaction) => Promise<void>) => {
+        await debit(Object.assign(new Transaction(), { trackingId: 'w-2', type: TransactionType.RETRAIT, bookmaker: '1WIN',
+          compteDestinataire: '393345134', codeRetrait: '111111', montant: 0 }));
+        return null;
+      });
+      repo().removeRejectedWithdrawal = jest.fn().mockResolvedValue(true);
+      await expect(service.create({
+        type: TransactionType.RETRAIT, operateur: 'TMoney', numeroTelephone: '+22890000000',
+        compteDestinataire: '393345134', codeRetrait: '111111', bookmaker: '1WIN',
+      }, 7)).rejects.toThrow('Code de retrait ou ID 1WIN invalide');
+      expect(repo().removeRejectedWithdrawal).toHaveBeenCalledWith('w-2');
+    });
   });
 
   describe('assignSmsManually', () => {

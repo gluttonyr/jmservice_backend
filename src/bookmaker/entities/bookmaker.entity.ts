@@ -5,6 +5,8 @@ import { BaseEntity } from '../../common/base.entity';
 export enum BookmakerIntegration {
   /** 1XBET cash desk API (src/servcul). */
   SERVCUL = 'SERVCUL',
+  /** 1WIN agent cash desk API (src/onewin). */
+  ONEWIN = 'ONEWIN',
 }
 
 /** Code of the bookmaker used when an app version that predates the bookmaker step sends no bookmaker. */
