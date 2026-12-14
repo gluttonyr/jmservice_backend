@@ -999,23 +999,25 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
   private async notifyStatusChange(transaction: Transaction) {
     this.emitTransactionStatusChange(transaction);
     const body = this.statusMessage(transaction);
+    // The bookmaker in every title, so the client and the admin know which account it is (1XBET, 1WIN…).
+    const bk = this.bookmakerName(transaction);
     if (transaction.statut === TransactionStatus.EN_VERIFICATION
       || (transaction.type === TransactionType.RETRAIT && transaction.statut === TransactionStatus.EN_ATTENTE_ADMIN)
       || transaction.statut === TransactionStatus.EN_RECLAMATION
       || transaction.statut === TransactionStatus.VALIDEE
       || transaction.statut === TransactionStatus.REJETEE
       || !!transaction.creditError) {
-      const label = transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait';
+      const label = `${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'} ${bk}`;
       const title = transaction.statut === TransactionStatus.VALIDEE
         ? `${label} réussi`
         : transaction.statut === TransactionStatus.REJETEE
           ? `${label} refusé`
         : transaction.statut === TransactionStatus.EN_RECLAMATION
-          ? 'Réclamation reçue'
+          ? `Réclamation reçue · ${bk}`
         : transaction.type === TransactionType.RETRAIT && transaction.statut === TransactionStatus.EN_ATTENTE_ADMIN
-            ? 'Retrait en cours'
+            ? `Retrait ${bk} en cours`
         : transaction.statut === TransactionStatus.EN_ATTENTE_PREUVE
-          ? `${transaction.type === TransactionType.DEPOT ? 'Paiement' : 'Code de retrait'} à vérifier`
+          ? `${transaction.type === TransactionType.DEPOT ? 'Paiement' : 'Code de retrait'} ${bk} à vérifier`
             : `${label} en attente`;
       try {
         await this.appNotificationService.createForUser(transaction.user.id, title, body);
@@ -1046,24 +1048,24 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
         recipientRoles: [UserRole.ADMIN],
       };
       const clientTitle = transaction.statut === TransactionStatus.VALIDEE
-        ? `${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'} réussi`
+        ? `${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'} ${bk} réussi`
         : transaction.statut === TransactionStatus.REJETEE
-          ? `${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'} refusé`
+          ? `${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'} ${bk} refusé`
           : transaction.statut === TransactionStatus.EN_RECLAMATION
-            ? 'Réclamation reçue'
+            ? `Réclamation reçue · ${bk}`
           : transaction.type === TransactionType.RETRAIT && transaction.statut === TransactionStatus.EN_ATTENTE_ADMIN
-            ? 'Retrait en cours'
+            ? `Retrait ${bk} en cours`
           : transaction.statut === TransactionStatus.EN_ATTENTE_PREUVE
-            ? `${transaction.type === TransactionType.DEPOT ? 'Paiement' : 'Code de retrait'} à vérifier`
+            ? `${transaction.type === TransactionType.DEPOT ? 'Paiement' : 'Code de retrait'} ${bk} à vérifier`
           : transaction.creditError
-            ? `${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'} en attente`
+            ? `${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'} ${bk} en attente`
             : transaction.statut === TransactionStatus.EN_VERIFICATION
-              ? transaction.type === TransactionType.DEPOT ? 'Paiement reçu' : 'Retrait en vérification'
+              ? transaction.type === TransactionType.DEPOT ? `Paiement reçu · ${bk}` : `Retrait ${bk} en vérification`
               : 'JM Services';
       const adminTitle = transaction.type === TransactionType.RETRAIT && transaction.statut === TransactionStatus.EN_ATTENTE_ADMIN
-        ? 'Retrait à envoyer au client'
+        ? `Retrait ${bk} à envoyer au client`
         : transaction.statut === TransactionStatus.EN_RECLAMATION
-          ? 'Nouvelle réclamation'
+          ? `Nouvelle réclamation · ${bk}`
           : 'JM Services';
       if (clientTokens.length) await this.pushNotificationService.sendToTokens(clientTokens, clientTitle, body, clientData);
       if (adminTokens.length) {
@@ -1126,11 +1128,12 @@ export class TransactionService implements OnModuleInit, OnModuleDestroy {
     return [
       `Transaction : ${transaction.trackingId}`,
       `Type : ${transaction.type === TransactionType.DEPOT ? 'Dépôt' : 'Retrait'}`,
+      `Bookmaker : ${this.bookmakerName(transaction)}`,
       ...(transaction.operateur ? [`Opérateur : ${transaction.operateur}`] : []),
       `Date de demande : ${transaction.createdAt.toLocaleString('fr-FR')}`,
       ...(transaction.montant > 0 ? [`Montant : ${transaction.montant} FCFA`] : []),
       `Numéro : ${transaction.numeroTelephone || '—'}`,
-      ...(transaction.type === TransactionType.RETRAIT && transaction.compteDestinataire
+      ...(transaction.compteDestinataire
         ? [`Compte ${this.bookmakerName(transaction)} : ${transaction.compteDestinataire}`]
         : []),
       ...(transaction.codeRetrait ? [`Code de retrait : ${transaction.codeRetrait}`] : []),
