@@ -14,7 +14,7 @@ export class TransactionRepository extends Repository<Transaction> {
       .leftJoinAndSelect('transaction.user', 'user')
       .select([
         'transaction.trackingId', 'transaction.type', 'transaction.statut', 'transaction.montant',
-        'transaction.operateur', 'transaction.numeroTelephone', 'transaction.compteDestinataire',
+        'transaction.operateur', 'transaction.bookmaker', 'transaction.numeroTelephone', 'transaction.compteDestinataire',
         'transaction.codeRetrait', 'transaction.discussionTrackingId', 'transaction.referencePaiement',
         'transaction.referenceClient', 'transaction.methodeValidation', 'transaction.preuveFichier',
         'transaction.motifRejet', 'transaction.creditError', 'transaction.dateReclamation',
